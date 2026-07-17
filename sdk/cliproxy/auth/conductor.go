@@ -87,6 +87,7 @@ const (
 	quotaBackoffBase          = time.Second
 	quotaBackoffMax           = 30 * time.Minute
 	transientErrorCooldown    = time.Minute
+	credentialRetryFloor      = 3 * time.Hour
 )
 
 var quotaCooldownDisabled atomic.Bool
@@ -3750,7 +3751,7 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 							if disableCooling {
 								state.NextRetryAfter = time.Time{}
 							} else {
-								next := now.Add(30 * time.Minute)
+								next := now.Add(credentialRetryFloor)
 								state.NextRetryAfter = next
 								suspendReason = "unauthorized"
 								shouldSuspendModel = true
@@ -3778,7 +3779,7 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 							backoffLevel := state.Quota.BackoffLevel
 							if !disableCooling {
 								if result.RetryAfter != nil {
-									next = now.Add(*result.RetryAfter)
+									next = retryDeadlineWithFloor(now, now.Add(*result.RetryAfter))
 								} else {
 									next, backoffLevel = quotaCooldownAfterFailure(state.Quota, now)
 								}
@@ -4309,7 +4310,7 @@ func applyAuthFailureState(auth *Auth, resultErr *Error, retryAfter *time.Durati
 		if disableCooling {
 			auth.NextRetryAfter = time.Time{}
 		} else {
-			auth.NextRetryAfter = now.Add(30 * time.Minute)
+			auth.NextRetryAfter = now.Add(credentialRetryFloor)
 		}
 	case 402, 403:
 		auth.StatusMessage = "payment_required"
@@ -4332,7 +4333,7 @@ func applyAuthFailureState(auth *Auth, resultErr *Error, retryAfter *time.Durati
 		var next time.Time
 		if !disableCooling {
 			if retryAfter != nil {
-				next = now.Add(*retryAfter)
+				next = retryDeadlineWithFloor(now, now.Add(*retryAfter))
 			} else {
 				next, auth.Quota.BackoffLevel = quotaCooldownAfterFailure(auth.Quota, now)
 			}
@@ -4353,6 +4354,17 @@ func applyAuthFailureState(auth *Auth, resultErr *Error, retryAfter *time.Durati
 	}
 }
 
+// retryDeadlineWithFloor prevents invalid or quota-limited credentials from
+// being retried more frequently than the operator-selected recovery window.
+// Longer provider-supplied reset times are preserved.
+func retryDeadlineWithFloor(now, candidate time.Time) time.Time {
+	floor := now.Add(credentialRetryFloor)
+	if candidate.Before(floor) {
+		return floor
+	}
+	return candidate
+}
+
 // quotaCooldownAfterFailure returns the recovery deadline and backoff level for
 // a quota failure observed at now. Failures that land while a previous quota
 // window is still open reuse that window instead of escalating, so a burst of
@@ -4365,7 +4377,7 @@ func quotaCooldownAfterFailure(quota QuotaState, now time.Time) (time.Time, int)
 	cooldown, nextLevel := nextQuotaCooldown(quota.BackoffLevel, false)
 	var next time.Time
 	if cooldown > 0 {
-		next = now.Add(cooldown)
+		next = retryDeadlineWithFloor(now, now.Add(cooldown))
 	}
 	return next, nextLevel
 }
