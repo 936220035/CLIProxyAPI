@@ -114,17 +114,17 @@ func TestApplyAuthFailureStateQuotaBackoffOncePerWindow(t *testing.T) {
 	quotaErr := &Error{Code: "rate_limit", Message: "quota", HTTPStatus: http.StatusTooManyRequests}
 	auth := &Auth{ID: "auth-level-quota"}
 
-	applyAuthFailureState(auth, quotaErr, nil, now, false)
+	applyAuthFailureState(auth, quotaErr, nil, now, false, codexCooldownPolicy{}, 0.5)
 	if auth.Quota.BackoffLevel != 1 {
 		t.Fatalf("expected BackoffLevel 1 after first failure, got %d", auth.Quota.BackoffLevel)
 	}
 	firstRecover := auth.Quota.NextRecoverAt
-	if !firstRecover.Equal(now.Add(credentialRetryFloor)) {
-		t.Fatalf("expected first window to close at %v, got %v", now.Add(credentialRetryFloor), firstRecover)
+	if !firstRecover.Equal(now.Add(time.Second)) {
+		t.Fatalf("expected first window to close at %v, got %v", now.Add(time.Second), firstRecover)
 	}
 
 	// In-window failure keeps the current window and level.
-	applyAuthFailureState(auth, quotaErr, nil, now.Add(100*time.Millisecond), false)
+	applyAuthFailureState(auth, quotaErr, nil, now.Add(100*time.Millisecond), false, codexCooldownPolicy{}, 0.5)
 	if auth.Quota.BackoffLevel != 1 {
 		t.Fatalf("expected BackoffLevel to stay 1 for in-window failure, got %d", auth.Quota.BackoffLevel)
 	}
@@ -133,24 +133,24 @@ func TestApplyAuthFailureStateQuotaBackoffOncePerWindow(t *testing.T) {
 	}
 
 	// A failure after the window expired escalates to the next level.
-	secondNow := now.Add(credentialRetryFloor + time.Second)
-	applyAuthFailureState(auth, quotaErr, nil, secondNow, false)
+	secondNow := now.Add(2 * time.Second)
+	applyAuthFailureState(auth, quotaErr, nil, secondNow, false, codexCooldownPolicy{}, 0.5)
 	if auth.Quota.BackoffLevel != 2 {
 		t.Fatalf("expected BackoffLevel 2 after post-window failure, got %d", auth.Quota.BackoffLevel)
 	}
-	secondRecover := secondNow.Add(credentialRetryFloor)
+	secondRecover := secondNow.Add(2 * time.Second)
 	if !auth.Quota.NextRecoverAt.Equal(secondRecover) {
 		t.Fatalf("expected second window to close at %v, got %v", secondRecover, auth.Quota.NextRecoverAt)
 	}
 
-	// A short provider retry hint is raised to the minimum, even in-window.
+	// A provider supplied retry hint always takes effect, even in-window.
 	retryAfter := 10 * time.Second
 	retryNow := secondNow.Add(3 * time.Second)
-	applyAuthFailureState(auth, quotaErr, &retryAfter, retryNow, false)
+	applyAuthFailureState(auth, quotaErr, &retryAfter, retryNow, false, codexCooldownPolicy{}, 0.5)
 	if auth.Quota.BackoffLevel != 2 {
 		t.Fatalf("expected BackoffLevel to stay 2 with retry hint, got %d", auth.Quota.BackoffLevel)
 	}
-	retryRecover := retryNow.Add(credentialRetryFloor)
+	retryRecover := retryNow.Add(retryAfter)
 	if !auth.Quota.NextRecoverAt.Equal(retryRecover) {
 		t.Fatalf("expected retry hint window to close at %v, got %v", retryRecover, auth.Quota.NextRecoverAt)
 	}
